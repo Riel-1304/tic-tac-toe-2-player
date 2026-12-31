@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tic tac toe with a friend</title>
+<link href="https://fonts.googleapis.com/css2?family=Gochi+Hand&display=swap" rel="stylesheet">
+<style>
+  :root { --paper:#f7faf9; --grid:#cfe3e8; --ink:#1d2733; --blue:#1f4fd1; --red:#d12f3f; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  body {
+    min-height:100vh; display:grid; place-items:center; padding:20px; text-align:center;
+    color:var(--ink); font:22px "Gochi Hand", cursive;
+    background:var(--paper) linear-gradient(var(--grid) 1px,transparent 1px) 0 0/24px 24px;
+    background-image:linear-gradient(var(--grid) 1px,transparent 1px),linear-gradient(90deg,var(--grid) 1px,transparent 1px);
+  }
+  main { width:min(360px,100%); display:grid; gap:14px; }
+  h1 { font-size:44px; font-weight:400; }
+  #board { display:grid; grid-template-columns:repeat(3,1fr); aspect-ratio:1; }
+  .cell { background:none; border:0 solid var(--ink); font:clamp(64px,22vw,90px)/1 "Gochi Hand",cursive; cursor:pointer; }
+  .cell:nth-child(3n+1), .cell:nth-child(3n+2) { border-right-width:4px; }
+  .cell:nth-child(-n+6) { border-bottom-width:4px; }
+  .cell:disabled { cursor:default; }
+  .X { color:var(--blue); } .O { color:var(--red); }
+  .win { background:#ffe86b; }
+  .btn { font:inherit; padding:8px 18px; background:#fff; color:var(--ink); border:3px solid var(--ink); border-radius:8px; cursor:pointer; }
+  button:focus-visible { outline:3px dashed var(--blue); }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Tic tac toe</h1>
+  <p id="status" aria-live="polite">Connecting…</p>
+  <button class="btn" id="copy" hidden>Copy invite link</button>
+  <div id="board"></div>
+  <p id="score"></p>
+  <button class="btn" id="again" hidden>Play again</button>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const lines = [[0,1,2],[3,4,5],[6,7,8],[0,3,6],[1,4,7],[2,5,8],[0,4,8],[2,4,6]];
+const room = new URLSearchParams(location.search).get('room');
+const isHost = !room || sessionStorage.getItem('host') === room;
+const code = room || Math.random().toString(36).slice(2, 8);
+const me = isHost ? 'X' : 'O';
+
+let state = { board: Array(9).fill(''), turn:'X', starter:'X', winner:'', line:[], score:{X:0,O:0,draw:0} };
+let conn = null;
+
+const cells = Array.from({length:9}, (_, i) => {
+  const b = document.createElement('button');
+  b.className = 'cell';
+  b.setAttribute('aria-label', 'Square ' + (i + 1));
+  b.onclick = () => isHost ? move(i, 'X') : conn.send({type:'move', i});
+  $('board').appendChild(b);
+  return b;
+});
+
+function render() {
+  const online = conn && conn.open;
+  cells.forEach((c, i) => {
+    const v = state.board[i];
+    c.textContent = v;
+    c.className = 'cell ' + v + (state.line.includes(i) ? ' win' : '');
+    c.disabled = !online || !!v || !!state.winner || state.turn !== me;
+  });
+  const s = state.score;
+  $('score').textContent = `You ${s[me]}, friend ${s[me === 'X' ? 'O' : 'X']}, draws ${s.draw}`;
+  $('again').hidden = !online || !state.winner;
+  $('copy').hidden = !isHost || online;
+  if (!online) return;
+  $('status').textContent =
+    state.winner === 'draw' ? 'It’s a draw.' :
+    state.winner ? (state.winner === me ? 'You win!' : 'Your friend wins.') :
+    state.turn === me ? `Your turn, you are ${me}` : 'Waiting for your friend’s move';
+}
+
+// The host keeps the real game state and sends it to the guest.
+function sync() { if (conn && conn.open) conn.send({type:'state', state}); render(); }
+
+function move(i, player) {
+  if (state.winner || state.turn !== player || state.board[i] !== '') return;
+  state.board[i] = player;
+  const won = lines.find(l => l.every(n => state.board[n] === player));
+  if (won) { state.winner = player; state.line = won; state.score[player]++; }
+  else if (state.board.every(Boolean)) { state.winner = 'draw'; state.score.draw++; }
+  else state.turn = player === 'X' ? 'O' : 'X';
+  sync();
+}
+
+function restart() {
+  if (!state.winner) return;
+  state.starter = state.starter === 'X' ? 'O' : 'X';
+  Object.assign(state, { board:Array(9).fill(''), turn:state.starter, winner:'', line:[] });
+  sync();
+}
+
+$('again').onclick = () => isHost ? restart() : conn.send({type:'again'});
+
+$('copy').onclick = async () => {
+  try { await navigator.clipboard.writeText(location.href); $('copy').textContent = 'Link copied'; }
+  catch { prompt('Copy this link:', location.href); }
+};
+
+function wire(c) {
+  conn = c;
+  c.on('open', () => isHost ? sync() : render());
+  c.on('data', d => {
+    if (isHost) {
+      if (d.type === 'move') move(d.i, 'O');
+      if (d.type === 'again') restart();
+    } else if (d.type === 'state') { state = d.state; render(); }
+    else if (d.type === 'full') { c.off('close'); conn = null; $('status').textContent = 'This game already has 2 players.'; }
+  });
+  c.on('close', () => {
+    conn = null; render();
+    $('status').textContent = isHost ? 'Friend left. Send the link again.' : 'Connection lost. Refresh to rejoin.';
+  });
+}
+
+if (isHost) {
+  sessionStorage.setItem('host', code);
+  history.replaceState(null, '', '?room=' + code);
+}
+
+const peer = isHost ? new Peer('ttt-game-' + code) : new Peer();
+
+peer.on('open', () => {
+  if (!isHost) return wire(peer.connect('ttt-game-' + code, {reliable:true}));
+  render();
+  if (!conn) $('status').textContent = 'Send your friend the invite link.';
+});
+
+peer.on('connection', c => {
+  if (conn && conn.open) {
+    c.on('open', () => { c.send({type:'full'}); setTimeout(() => c.close(), 500); });
+  } else wire(c);
+});
+
+peer.on('error', e => {
+  $('status').textContent =
+    e.type === 'peer-unavailable' ? 'Game not found. Ask your friend to open their page, then refresh.' :
+    'Connection problem. Refresh the page to try again.';
+});
+
+addEventListener('pagehide', () => peer.destroy());
+render();
+</script>
+</body>
+</html>
